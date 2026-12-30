@@ -10,6 +10,7 @@ import {
 } from "@get-bb/plugin/server";
 import { Memory, type MemoryRecord, type MemoryScope } from "./contract.js";
 import { isMemoryKind, MEMORY_KINDS, type MemoryKind } from "./memory-kinds.js";
+import { stemRussian } from "./russian-stemmer.js";
 
 const CATALOG_MAX_CHARS = 3_900;
 const DEFAULT_RESULT_LIMIT = 20;
@@ -234,13 +235,30 @@ function scopeSql(
   };
 }
 
+// Shorter stems would turn into broad prefix matches ("при*").
+const MIN_PREFIX_STEM_LENGTH = 4;
+
+function ftsPhrase(text: string): string {
+  return `"${text.replaceAll('"', '""')}"`;
+}
+
+/**
+ * Each query word matches its exact form or any word that shares its stem,
+ * so "сценарий" also finds "сценарии" and "сценариев". Russian words are
+ * stemmed with Snowball; other words match as a prefix ("test" finds "tests").
+ */
 function searchExpression(query: string): string {
   const tokens = query.toLowerCase().match(/[\p{L}\p{N}_-]+/gu) ?? [];
   if (tokens.length === 0)
     throw new CliError("search query has no searchable terms");
   return [...new Set(tokens)]
     .slice(0, 12)
-    .map((token) => `"${token.replaceAll('"', '""')}"`)
+    .map((token) => {
+      const stem = stemRussian(token);
+      if (stem.length < MIN_PREFIX_STEM_LENGTH) return ftsPhrase(token);
+      if (stem === token) return `${ftsPhrase(token)}*`;
+      return `${ftsPhrase(token)} OR ${ftsPhrase(stem)}*`;
+    })
     .join(" OR ");
 }
 
